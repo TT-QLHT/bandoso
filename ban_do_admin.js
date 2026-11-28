@@ -1,5 +1,8 @@
 // =====================================================================
 // CHỈNH SỬA BẢN ĐỒ CHO QUẢN TRỊ VIÊN (bổ sung 18/11/2026)
+// (28/11/2026) Vẽ / hiệu chỉnh tim tuyến THEO LÝ TRÌNH: chọn tuyến (VD ĐT.602), nhập Từ Km → Đến Km,
+//   máy cắt đúng đoạn trên tim tuyến có sẵn (đoạn danh mục + cọc Km), xem trước rồi dùng.
+//   Có ở: nút "📏 Theo lý trình" khi vẽ đường; "🛠 Quản trị bản đồ" → "📏 Đoạn QL/ĐT theo lý trình".
 // - Đăng nhập tài khoản QUẢN TRỊ (admin) ở bảng "Sự cố hiện trường" sẽ thấy:
 //   + Trong bảng thông tin của mọi đối tượng (đường đô thị, đoạn QL/ĐT, cầu, hầm, kè, phao, cọc Km…):
 //     ✏️ Sửa thông tin · 📍 Sửa vị trí / vẽ lại · 🗑 Xóa · ↩ Về bản gốc · 🕘 Lịch sử
@@ -59,6 +62,270 @@
         cau: [['nhom', 'Nhóm cầu', [['ql', 'Cầu trên quốc lộ (đỏ)'], ['dt', 'Cầu trên đường tỉnh (xanh)'], ['nt', 'Cầu nội thị, cầu khác (tím)']]]]
     };
     const ROUTE_PROP = { ql_doan: 1, dt_doan: 1, coc_km: 1, cau_osm: 1 };   // có thuộc tính "tuyen"
+
+    // =================================================================
+    // (28/11/2026) VẼ / HIỆU CHỈNH TUYẾN THEO LÝ TRÌNH (Từ Km → Đến Km)
+    // Tim tuyến: các đoạn QL/ĐT theo danh mục (lý trình đầu/cuối mỗi đoạn) + cọc Km tính toán;
+    // tuyến chưa có đoạn trong danh mục (VD ĐT.601, ĐT.602): dùng tuyến bổ sung hoặc nền QL/ĐT cũ.
+    // Lý trình được nội suy tuyến tính giữa các mốc (đầu/cuối đoạn, cọc Km) dọc theo tim tuyến.
+    // =================================================================
+    const LT = window.LYTRINH = {};
+    (function () {
+        const RE = 6371008.8, D2R = Math.PI / 180, KX = RE * D2R * Math.cos(16.05 * D2R), KY = RE * D2R;
+        const XY = c => [c[0] * KX, c[1] * KY];               // [lng, lat] -> mét (phẳng cục bộ)
+        const LL = p => [p[1] / KY, p[0] / KX];                // mét -> [lat, lng]
+        const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+        LT.parseKm = function (s) {
+            s = String(s == null ? '' : s).trim().replace(/\s/g, '').replace(/^km/i, '');
+            if (!s) return null;
+            let m = s.match(/^(\d+)\+(\d+(?:[.,]\d+)?)$/);
+            if (m) return (+m[1]) * 1000 + parseFloat(m[2].replace(',', '.'));
+            m = s.match(/^(\d+(?:[.,]\d+)?)$/);
+            return m ? parseFloat(m[1].replace(',', '.')) * 1000 : null;
+        };
+        LT.fmtKm = function (m) {
+            m = Math.max(0, Math.round(m * 100) / 100);
+            let k = Math.floor(m / 1000), r = Math.round((m - k * 1000) * 100) / 100;
+            if (r >= 1000) { k += 1; r -= 1000; }
+            const [i, d] = r.toFixed(2).split('.');
+            return 'Km' + k + '+' + i.padStart(3, '0') + (d !== '00' ? ',' + d.replace(/0$/, '') : '');
+        };
+        function normRoute(n) {
+            n = String(n || '').trim();
+            let m = n.match(/^Qu[ốo]c\s*l[ộo]\s*\.?\s*(\d+[A-Z]?)$/i) || n.match(/^QL\.?\s*(\d+[A-Z]?)$/i);
+            if (m) return 'Quốc lộ ' + m[1].toUpperCase();
+            m = n.match(/^[DĐ]T\.?\s*(\d+[A-Z]?)$/i);
+            if (m) return 'ĐT.' + m[1].toUpperCase();
+            return n;
+        }
+        const ttGet = (p, ks) => { for (const k of ks) { const r = (p.tt || []).find(x => x[0] === k); if (r && r[1] !== '' && r[1] != null) return r[1]; } return ''; };
+        const partsOf = g => !g ? [] : g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+        function chain(parts, hint) {
+            parts = parts.filter(p => p.length >= 2).map(p => p.slice());
+            if (!parts.length) return [];
+            const pick = ref => { let b = null; parts.forEach((p, i) => [0, 1].forEach(e => { const d = dist(e ? p[p.length - 1] : p[0], ref); if (!b || d < b.d) b = { d, i, e }; })); const p = parts.splice(b.i, 1)[0]; if (b.e) p.reverse(); return { p, d: b.d }; };
+            const out = hint ? pick(hint).p : parts.shift();
+            while (parts.length) { const n = pick(out[out.length - 1]); if (n.d < 1) n.p.shift(); out.push(...n.p); }
+            return out;
+        }
+        function cumOf(pts) { const c = [0]; for (let i = 1; i < pts.length; i++) c.push(c[i - 1] + dist(pts[i - 1], pts[i])); return c; }
+        function project(pts, cum, q) {
+            let b = null;
+            for (let i = 0; i < pts.length - 1; i++) {
+                const a = pts[i], c = pts[i + 1], dx = c[0] - a[0], dy = c[1] - a[1], L2 = dx * dx + dy * dy;
+                const t = L2 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L2)) : 0;
+                const p = [a[0] + t * dx, a[1] + t * dy], d = dist(p, q);
+                if (!b || d < b.d) b = { d, s: cum[i] + t * (cum[i + 1] - cum[i]) };
+            }
+            return b;
+        }
+        function sub(pts, cum, s1, s2) {
+            const at = s => { let i = 1; while (i < cum.length - 1 && cum[i] < s) i++; const L = cum[i] - cum[i - 1], t = L ? (s - cum[i - 1]) / L : 0; return [pts[i - 1][0] + t * (pts[i][0] - pts[i - 1][0]), pts[i - 1][1] + t * (pts[i][1] - pts[i - 1][1])]; };
+            const rev = s1 > s2; if (rev) [s1, s2] = [s2, s1];
+            const out = [at(s1)];
+            for (let i = 0; i < pts.length; i++) if (cum[i] > s1 && cum[i] < s2) out.push(pts[i]);
+            out.push(at(s2));
+            return rev ? out.reverse() : out;
+        }
+        // Mốc hiệu chỉnh [s (m dọc tim), km (m lý trình)] -> hàm đổi qua lại, ngoài mốc ngoại suy hệ số 1
+        function calib(ctrl, L) {
+            ctrl.sort((a, b) => a[0] - b[0]);
+            const c = [];
+            ctrl.forEach(x => { if (!c.length || (x[1] > c[c.length - 1][1] && x[0] > c[c.length - 1][0] + 0.5)) c.push(x); });
+            if (!c.length) c.push([0, 0]);
+            const kmAt = s => { if (s <= c[0][0]) return c[0][1] - (c[0][0] - s); for (let i = 1; i < c.length; i++) if (s <= c[i][0]) return c[i - 1][1] + (s - c[i - 1][0]) / (c[i][0] - c[i - 1][0]) * (c[i][1] - c[i - 1][1]); const z = c[c.length - 1]; return z[1] + (s - z[0]); };
+            const sAt = km => { if (km <= c[0][1]) return c[0][0] - (c[0][1] - km); for (let i = 1; i < c.length; i++) if (km <= c[i][1]) return c[i - 1][0] + (km - c[i - 1][1]) / (c[i][1] - c[i - 1][1]) * (c[i][0] - c[i - 1][0]); const z = c[c.length - 1]; return z[0] + (km - z[1]); };
+            return { kmAt, sAt, k0: kmAt(0), k1: kmAt(L), n: c.length };
+        }
+        LT.routes = function () {
+            const s = new Set();
+            Object.values(KCHT.ITEMS).forEach(({ f }) => {
+                const p = f.properties;
+                if (p.lop === 'ql_doan' || p.lop === 'dt_doan' || p.lop === 'coc_km') s.add(normRoute(p.tuyen));
+                else if (p.lop === 'tuyen_moi') s.add(normRoute(p.ten));
+            });
+            s.delete('');
+            return [...s].sort((a, b) => (/^Qu/.test(b) - /^Qu/.test(a)) || a.localeCompare(b, 'vi', { numeric: true }));
+        };
+        // Dựng các khúc tim tuyến đã hiệu chỉnh lý trình cho một tuyến
+        LT.pieces = function (route) {
+            route = normRoute(route);
+            const segs = [], lines = [], posts = [];
+            Object.values(KCHT.ITEMS).forEach(({ f }) => {
+                const p = f.properties, g = f.geometry; if (!g) return;
+                if ((p.lop === 'ql_doan' || p.lop === 'dt_doan') && normRoute(p.tuyen) === route) segs.push(f);
+                else if (p.lop === 'tuyen_moi' && normRoute(p.ten) === route) lines.push(f);
+                else if (p.lop === 'coc_km' && normRoute(p.tuyen) === route && g.type === 'Point') { const k = LT.parseKm(p.ten); if (k != null) posts.push({ km: k, q: XY(g.coordinates) }); }
+            });
+            const R0 = {};
+            let src = 'đoạn theo danh mục';
+            if (!segs.length && !lines.length && typeof dtLayer !== 'undefined' && dtLayer) {
+                dtLayer.eachLayer(l => { const f = l.feature; if (f && f.geometry && normRoute(f.properties.name) === route) lines.push(f); });
+                src = 'nền QL/ĐT cũ';
+            } else if (!segs.length) src = 'tuyến bổ sung';
+            posts.sort((a, b) => a.km - b.km);
+            const out = [];
+            const addPiece = (pts, fixed, lan, base) => {
+                if (pts.length < 2) return;
+                const cum = cumOf(pts), L = cum[cum.length - 1];
+                const pc = [];
+                posts.forEach(o => { const pr = project(pts, cum, o.q); if (pr.d < 80) pc.push([pr.s, o.km]); });
+                // chiều vẽ tim tuyến ngược chiều lý trình (theo cọc Km) thì đảo lại; mốc đầu/cuối đoạn giữ nguyên
+                if (!lan && pc.length >= 2) {
+                    pc.sort((a, b) => a[0] - b[0]);
+                    let up = 0; for (let i = 1; i < pc.length; i++) up += Math.sign(pc[i][1] - pc[i - 1][1]);
+                    if (up < 0) { pts.reverse(); return addPiece(pts, fixed, 1); }
+                }
+                const ctrl = fixed.concat(pc.filter(x => !fixed.some(f => Math.abs(f[1] - x[1]) < 1)));
+                if (ctrl.length < 2 && base != null && !ctrl.length) ctrl.push([0, base]);
+                const k = calib(ctrl, L);
+                out.push({ pts, cum, L, k, k0: k.k0, k1: k.k1 });
+            };
+            if (segs.length) {
+                const S = segs.map(f => {
+                    const p = f.properties;
+                    let a = LT.parseKm(ttGet(p, ['Từ Km', 'Từ Km / Điểm đầu', 'Lý trình đầu', 'Lý trình/điểm đầu']));
+                    let b = LT.parseKm(ttGet(p, ['Đến Km', 'Đến Km / Điểm cuối', 'Lý trình cuối', 'Lý trình/điểm cuối']));
+                    const m = String(p.ten || '').match(/(Km\s*\d+\s*\+\s*[\d.,]+)\s*→\s*(Km\s*\d+\s*\+\s*[\d.,]+)/i);
+                    if (m) { if (a == null) a = LT.parseKm(m[1]); if (b == null) b = LT.parseKm(m[2]); }
+                    return { f, a, b };
+                }).sort((x, y) => (x.a == null ? 1e12 : x.a) - (y.a == null ? 1e12 : y.a));
+                let prevEnd = null;
+                S.forEach(s => {
+                    const parts = partsOf(s.f.geometry).map(p => p.map(XY));
+                    let hint = prevEnd;
+                    if (!hint && s.a != null && posts.length) { let b = posts[0]; posts.forEach(o => { if (Math.abs(o.km - s.a) < Math.abs(b.km - s.a)) b = o; }); hint = b.q; }
+                    const pts = chain(parts, hint);
+                    if (pts.length < 2) return;
+                    const L = cumOf(pts).slice(-1)[0], fixed = [];
+                    if (s.a != null) fixed.push([0, s.a]);
+                    if (s.b != null && s.b > (s.a == null ? -1 : s.a)) fixed.push([L, s.b]);
+                    addPiece(pts, fixed);
+                    prevEnd = out.length ? out[out.length - 1].pts.slice(-1)[0] : prevEnd;
+                });
+            } else if (lines.length) {
+                // Tuyến bổ sung / nền cũ: giữ nguyên thứ tự và chiều vẽ; lý trình cộng dồn theo từng nhánh (không tính khoảng nhảy)
+                let off = null, uoc = false;
+                lines.forEach(f => {
+                    const v = ttGet(f.properties, ['Lý trình đầu/cuối đường vẽ', 'Lý trình đầu/cuối']);
+                    const m = String(v).match(/(Km\s*\d+\s*\+\s*[\d.,]+)/i);
+                    if (m && off == null) off = LT.parseKm(m[1]);
+                    if (/ƯỚC TÍNH|CHƯA HIỆU CHỈNH/i.test(ttGet(f.properties, ['Phương pháp lý trình', 'Tình trạng trên bản đồ']))) uoc = true;
+                });
+                if (off == null) off = 0;
+                if (uoc) R0.uoc = true;
+                lines.forEach(f => partsOf(f.geometry).forEach(p => {
+                    const pts = p.map(XY); if (pts.length < 2) return;
+                    const Lp = cumOf(pts).slice(-1)[0];
+                    addPiece(pts, posts.length ? [] : [[0, off], [Lp, off + Lp]], 1, off);
+                    off += Lp;
+                }));
+            }
+            out.sort((a, b) => a.k0 - b.k0);
+            return { route, src, uoc: !!R0.uoc, posts: posts.length, pieces: out, k0: out.length ? Math.min(...out.map(p => p.k0)) : null, k1: out.length ? Math.max(...out.map(p => p.k1)) : null };
+        };
+        // Cắt đoạn Từ Km → Đến Km. Trả về { parts:[[[lat,lng],…]], lenM, warn[], fromTxt, toTxt, … }
+        LT.cut = function (route, kmA, kmB) {
+            const R = LT.pieces(route);
+            if (!R.pieces.length) return { error: 'Tuyến "' + route + '" chưa có tim tuyến trên bản đồ để tính lý trình.' };
+            const a = Math.min(kmA, kmB), b = Math.max(kmA, kmB), warn = [];
+            if (b - a < 1) return { error: 'Lý trình đầu và cuối phải khác nhau.' };
+            if (a < R.k0 - 1 || b > R.k1 + 1) warn.push(`Tim tuyến có sẵn chỉ từ ${LT.fmtKm(R.k0)} đến ${LT.fmtKm(R.k1)}; phần ngoài phạm vi này không vẽ được.`);
+            const parts = []; let lenM = 0, last = null;
+            const trung = [];
+            R.pieces.forEach(p => {
+                let x = Math.max(a, p.k0); const y = Math.min(b, p.k1);
+                if (last != null && x < last - 30 && Math.min(y, last) - x > 30) trung.push(`${LT.fmtKm(x)} → ${LT.fmtKm(Math.min(y, last))}`);
+                if (last != null) x = Math.max(x, last);      // đoạn đã có tim tuyến thì không lấy lại (2 tim tuyến chồng nhau)
+                if (y - x < 0.5) return;
+                if (last != null && x - last > 30) warn.push(`Chưa có tim tuyến từ ${LT.fmtKm(last)} đến ${LT.fmtKm(x)} (khoảng trống giữa các đoạn danh mục).`);
+                const s1 = Math.max(0, Math.min(p.L, p.k.sAt(x))), s2 = Math.max(0, Math.min(p.L, p.k.sAt(y)));
+                const seg = sub(p.pts, p.cum, s1, s2);
+                lenM += Math.abs(s2 - s1);
+                const prev = parts[parts.length - 1];
+                if (prev && dist(prev[prev.length - 1], seg[0]) < 5) prev.push(...seg.slice(1)); else parts.push(seg);
+                last = y;
+            });
+            if (trung.length) warn.push(`Đoạn ${trung.slice(0, 3).join('; ')}${trung.length > 3 ? '…' : ''} có 2 tim tuyến (VD đường cũ và tuyến tránh): đang lấy tim tuyến thứ nhất – xem lại trên bản đồ.`);
+            if (R.uoc) warn.push('Lý trình tuyến này mới là ƯỚC TÍNH (chưa hiệu chỉnh theo cọc Km thực tế) – chỉ dùng tham khảo.');
+            if (!parts.length) return { error: `Không có tim tuyến trong khoảng ${LT.fmtKm(a)} → ${LT.fmtKm(b)}. Tim tuyến có sẵn: ${LT.fmtKm(R.k0)} → ${LT.fmtKm(R.k1)}.` };
+            let out = parts.map(p => p.map(LL));
+            if (kmA > kmB) out = out.reverse().map(p => p.reverse());
+            const kmLen = b - a, lech = kmLen ? (lenM - kmLen) / kmLen * 100 : 0;
+            if (Math.abs(lech) > 5) warn.push(`Chiều dài đo trên tim tuyến (${(lenM / 1000).toFixed(3)} km) lệch ${lech.toFixed(1)}% so với lý trình (${(kmLen / 1000).toFixed(3)} km) – nên kiểm tra lại tim tuyến hoặc cọc Km.`);
+            return { route: R.route, src: R.src, posts: R.posts, from: kmA, to: kmB, fromTxt: LT.fmtKm(kmA), toTxt: LT.fmtKm(kmB), parts: out, lenM, kmLen, lech, warn, k0: R.k0, k1: R.k1 };
+        };
+        // Hộp chọn tuyến + lý trình, xem trước trên bản đồ. def: { route, from, to }; onOk(res)
+        const prev = L.layerGroup();
+        LT.dialog = function (def, onOk) {
+            def = def || {};
+            const old = document.getElementById('lt-box'); if (old) old.remove();
+            prev.clearLayers(); prev.addTo(map);
+            const box = document.createElement('div'); box.id = 'lt-box';
+            box.innerHTML = `<div class="lt-h"><b>📏 Vẽ theo lý trình</b><a href="#" id="lt-x" title="Đóng">✕</a></div>
+                <label>Tuyến<input id="lt-r" list="lt-rl" value="${esc(normRoute(def.route || ''))}" placeholder="VD: ĐT.602, Quốc lộ 14B"></label>
+                <datalist id="lt-rl">${LT.routes().map(r => `<option value="${esc(r)}">`).join('')}</datalist>
+                <div class="lt-info" id="lt-info"></div>
+                <div class="lt-row"><label>Từ Km (điểm đầu)<input id="lt-a" value="${esc(def.from || '')}" placeholder="Km0+000"></label>
+                <label>Đến Km (điểm cuối)<input id="lt-b" value="${esc(def.to || '')}" placeholder="Km5+250"></label></div>
+                <div class="lt-tip">Gõ dạng Km5+250, 5+250 hoặc 5.25 (km).</div>
+                <div class="lt-msg" id="lt-msg"></div>
+                <div class="lt-f"><button id="lt-prev">👁 Xem trước</button><button id="lt-ok" class="ok" disabled>✔ Dùng đoạn này</button></div>`;
+            document.body.appendChild(box);
+            L.DomEvent.disableClickPropagation(box); L.DomEvent.disableScrollPropagation(box);
+            const $ = id => document.getElementById(id);
+            let res = null;
+            const close = () => { box.remove(); prev.clearLayers(); map.removeLayer(prev); };
+            const info = () => {
+                const r = $('lt-r').value.trim(); if (!r) { $('lt-info').textContent = ''; return; }
+                const R = LT.pieces(r);
+                $('lt-info').innerHTML = R.pieces.length ? `Tim tuyến có sẵn: <b>${LT.fmtKm(R.k0)} → ${LT.fmtKm(R.k1)}</b> (${esc(R.src)}${R.posts ? ', ' + R.posts + ' cọc Km' : ''})`
+                    : '<span class="err">Tuyến này chưa có tim tuyến trên bản đồ – không tính được lý trình.</span>';
+            };
+            const show = () => {
+                res = null; $('lt-ok').disabled = true; prev.clearLayers();
+                const a = LT.parseKm($('lt-a').value), b = LT.parseKm($('lt-b').value), r = $('lt-r').value.trim();
+                if (!r || a == null || b == null) { $('lt-msg').innerHTML = '<span class="err">Nhập đủ tuyến, Từ Km và Đến Km.</span>'; return; }
+                const x = LT.cut(r, a, b);
+                if (x.error) { $('lt-msg').innerHTML = `<span class="err">${esc(x.error)}</span>`; return; }
+                res = x;
+                const g = L.polyline(x.parts, { pane: 'bdaEdit', color: '#ffd600', weight: 9, opacity: 0.9, interactive: false }).addTo(prev);
+                L.polyline(x.parts, { pane: 'bdaEdit', color: '#d50000', weight: 3, interactive: false }).addTo(prev);
+                const p0 = x.parts[0][0], pl = x.parts[x.parts.length - 1], p1 = pl[pl.length - 1];
+                const lab = (ll, t, c) => L.marker(ll, { pane: 'bdaEdit', interactive: false, icon: L.divIcon({ className: 'lt-lab', html: `<span style="background:${c}">${esc(t)}</span>`, iconSize: [0, 0] }) }).addTo(prev);
+                lab(p0, 'Đầu ' + x.fromTxt, '#2e7d32'); lab(p1, 'Cuối ' + x.toTxt, '#c62828');
+                map.fitBounds(g.getBounds(), { padding: [70, 70] });
+                $('lt-msg').innerHTML = `${esc(x.route)}: <b>${esc(x.fromTxt)} → ${esc(x.toTxt)}</b><br>Chiều dài theo lý trình: <b>${(x.kmLen / 1000).toFixed(3)} km</b> · đo trên tim: ${(x.lenM / 1000).toFixed(3)} km`
+                    + (x.parts.length > 1 ? `<br>Gồm ${x.parts.length} nhánh (có khoảng trống).` : '')
+                    + x.warn.map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join('');
+                $('lt-ok').disabled = false;
+            };
+            $('lt-r').addEventListener('input', () => { info(); res = null; $('lt-ok').disabled = true; });
+            ['lt-a', 'lt-b'].forEach(id => $(id).addEventListener('input', () => { res = null; $('lt-ok').disabled = true; }));
+            box.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); show(); } });
+            $('lt-prev').onclick = show;
+            $('lt-ok').onclick = () => { if (!res) return; const r = res; close(); onOk(r); };
+            $('lt-x').onclick = e => { e.preventDefault(); close(); };
+            info();
+            if (def.route && def.from && def.to) show();
+            setTimeout(() => $(def.route ? 'lt-a' : 'lt-r').focus(), 50);
+        };
+    })();
+    // Điền sẵn bảng thông tin theo lý trình vừa cắt
+    function ltFill(lop, tt, props, lt) {
+        const set = (k, v) => { const r = tt.find(x => x[0] === k); if (r) r[1] = v; else tt.push([k, v]); };
+        const km = ((Math.abs(lt.to - lt.from)) / 1000).toFixed(3);
+        if (lop === 'ql_doan') { set('Tên tuyến', lt.route); set('Từ Km', lt.fromTxt); set('Đến Km', lt.toTxt); set('Chiều dài đang quản lý, bảo trì (km)', km); }
+        else if (lop === 'dt_doan') { set('Tên tuyến', lt.route); set('Từ Km / Điểm đầu', lt.fromTxt); set('Đến Km / Điểm cuối', lt.toTxt); set('Chiều dài (km)', km); }
+        else { set('Lý trình đầu/cuối', lt.fromTxt + ' → ' + lt.toTxt); set('Chiều dài (km)', km); }
+        const d = new Date(), p = n => String(n).padStart(2, '0');
+        set('Cách vẽ tim tuyến', `Cắt theo lý trình ${lt.fromTxt} → ${lt.toTxt} trên tim ${lt.route} (${lt.src}${lt.posts ? ', ' + lt.posts + ' cọc Km' : ''}), ${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`);
+        if (ROUTE_PROP[lop]) props.tuyen = lt.route;
+        if (lop === 'ql_doan' || lop === 'dt_doan') props.hc = 1;
+        return `${lt.route}: ${lt.fromTxt} → ${lt.toTxt}`;
+    }
+    const ltLop = (lop, lt) => (lop === 'ql_doan' || lop === 'dt_doan') ? (/^Quốc lộ/.test(lt.route) ? 'ql_doan' : 'dt_doan') : lop;
+
 
     // ---------- Trạng thái ----------
     const EDITS = {};   // mã -> bản ghi chỉnh sửa trên máy chủ
@@ -211,8 +478,9 @@
         Object.assign(GE, { on: false, layers: null, bar: null });
     }
     // kieu: 'point' | 'line'; geom: hình học ban đầu (có thể null); done(geom) khi bấm Xong
-    function geStart(kieu, geom, title, done, cancel) {
+    function geStart(kieu, geom, title, done, cancel, ltDef) {
         if (GE.on) geStop();
+        GE.lt = null; GE.ltDef = ltDef || null;
         map.closePopup(); closeModal();
         GE.on = true; GE.layers = [];
         map.getContainer().classList.add('bda-editing');
@@ -280,11 +548,19 @@
             GE.onMapClick = e => { GE.parts[GE.parts.length - 1].push(e.latlng); redraw(); };
             map.on('click', GE.onMapClick);
             bar.innerHTML = `<b>${esc(title)}</b><span>Bấm lên bản đồ để thêm điểm vào cuối đường.${GE.canDrag ? ' Kéo đỉnh để dời, bấm vào đỉnh để xóa đỉnh.' : ' (Đường có nhiều điểm: chỉ thêm/bỏ điểm cuối hoặc vẽ lại.)'} Nét đứt xám là vị trí cũ.</span>
-                <button id="bda-g-undo">↶ Bỏ điểm cuối</button><button id="bda-g-new">✎ Vẽ lại từ đầu</button><button id="bda-g-part">＋ Nhánh mới</button>
+                ${window.LYTRINH ? '<button id="bda-g-km" class="km">📏 Theo lý trình</button>' : ''}<button id="bda-g-undo">↶ Bỏ điểm cuối</button><button id="bda-g-new">✎ Vẽ lại từ đầu</button><button id="bda-g-part">＋ Nhánh mới</button>
                 <button class="ok" id="bda-g-ok">✔ Xong</button><button id="bda-g-no">✕ Hủy</button>`;
             document.getElementById('bda-g-undo').onclick = () => { for (let i = GE.parts.length - 1; i >= 0; i--) { if (GE.parts[i].length) { GE.parts[i].pop(); break; } } if (GE.parts.length > 1 && !GE.parts[GE.parts.length - 1].length) GE.parts.pop(); redraw(); };
             document.getElementById('bda-g-new').onclick = () => { GE.parts = [[]]; GE.canDrag = true; redraw(); };
             document.getElementById('bda-g-part').onclick = () => { if (GE.parts[GE.parts.length - 1].length) GE.parts.push([]); };
+            const kmBtn = document.getElementById('bda-g-km');
+            if (kmBtn) kmBtn.onclick = () => LT.dialog(GE.lt ? { route: GE.lt.route, from: GE.lt.fromTxt, to: GE.lt.toTxt } : (GE.ltDef || {}), res => {
+                GE.parts = res.parts.map(p => p.map(c => L.latLng(c[0], c[1])));
+                GE.canDrag = GE.parts.reduce((a, p) => a + p.length, 0) <= 600;
+                GE.lt = res; redraw();
+                map.fitBounds(L.latLngBounds([].concat(...GE.parts)), { padding: [60, 60] });
+                toast(`Đã vẽ theo lý trình ${res.route}: ${res.fromTxt} → ${res.toTxt}. Kiểm tra rồi bấm ✔ Xong.`);
+            });
         }
         document.getElementById('bda-g-ok').onclick = () => finish(true);
         document.getElementById('bda-g-no').onclick = () => finish(false);
@@ -302,10 +578,21 @@
         if (!guard()) return;
         const d = dataOf(id); if (!d) return;
         const kieu = d.hinh.type === 'Point' ? 'point' : 'line';
+        const p0 = KCHT.ITEMS[id].f.properties, tg = ks => { for (const k of ks) { const r = d.tt.find(x => x[0] === k); if (r && r[1]) return r[1]; } return ''; };
+        const ltDef = kieu === 'line' ? { route: p0.tuyen || (d.lop === 'tuyen_moi' ? d.ten : ''),
+            from: tg(['Từ Km', 'Từ Km / Điểm đầu', 'Lý trình đầu']), to: tg(['Đến Km', 'Đến Km / Điểm cuối', 'Lý trình cuối']) } : null;
         geStart(kieu, d.hinh, (kieu === 'point' ? 'Sửa vị trí: ' : 'Vẽ lại tuyến: ') + d.ten, async g => {
-            try { d.hinh = g; await save(id, d); toast('Đã lưu vị trí mới: ' + d.ten); KCHT.show(id); }
+            try {
+                d.hinh = g;
+                const lt = GE.lt;
+                if (lt && ['ql_doan', 'dt_doan', 'tuyen_moi', 'do_thi_doan', 'khac_duong'].includes(d.lop)
+                    && confirm(`Cập nhật luôn bảng thông tin theo lý trình vừa vẽ?\n${lt.route}: ${lt.fromTxt} → ${lt.toTxt} (${(Math.abs(lt.to - lt.from) / 1000).toFixed(3)} km)`)) {
+                    const props = d.props || {}; ltFill(d.lop, d.tt, props, lt); d.props = props;
+                }
+                await save(id, d); toast('Đã lưu vị trí mới: ' + d.ten); KCHT.show(id);
+            }
             catch (e) { toast('CHƯA LƯU: ' + e.message, 'err'); }
-        });
+        }, null, ltDef);
     };
     BDA.del = async function (id) {
         if (!guard()) return;
@@ -354,12 +641,28 @@
             });
             return;
         }
+        const def0 = LOP[lop];
+        geStart(def0.kieu, null, 'Thêm ' + def0.ten.toLowerCase(), g => addForm(lop, g, GE.lt));
+    };
+    function addForm(lop, g, lt) {
+        if (lt) lop = ltLop(lop, lt);
         const def = LOP[lop];
-        geStart(def.kieu, null, 'Thêm ' + def.ten.toLowerCase(), g => {
-            const tt = def.mau.map(x => { const i = x.indexOf('='); return i > 0 ? [x.slice(0, i), x.slice(i + 1)] : [x, '']; });
-            const props = {}; (PROPS[lop] || []).forEach(([k, , opts]) => { props[k] = opts[0][0]; });
-            if (g.type === 'Point') tt.push(['Tọa độ (WGS-84)', g.coordinates[1].toFixed(6) + ', ' + g.coordinates[0].toFixed(6)]);
-            openForm({ id: newId(lop), lop: lop, kieu: 'them', ten: '', tt: tt, props: props, hinh: g, chonLop: true, title: '＋ Thêm ' + def.ten.toLowerCase() });
+        const tt = def.mau.map(x => { const i = x.indexOf('='); return i > 0 ? [x.slice(0, i), x.slice(i + 1)] : [x, '']; });
+        const props = {}; (PROPS[lop] || []).forEach(([k, , opts]) => { props[k] = opts[0][0]; });
+        if (g.type === 'Point') tt.push(['Tọa độ (WGS-84)', g.coordinates[1].toFixed(6) + ', ' + g.coordinates[0].toFixed(6)]);
+        const ten = lt && g.type !== 'Point' ? ltFill(lop, tt, props, lt) : '';
+        openForm({ id: newId(lop), lop: lop, kieu: 'them', ten: ten, tt: tt, props: props, hinh: g, chonLop: true, title: '＋ Thêm ' + def.ten.toLowerCase() });
+    }
+    // (28/11/2026) Thêm đoạn QL/ĐT theo lý trình: chọn tuyến + Từ Km → Đến Km, xem trước, rồi hiệu chỉnh nếu cần
+    BDA.addKm = function () {
+        if (!guard()) return;
+        closeModal();
+        LT.dialog({}, res => {
+            const lop = ltLop('dt_doan', res);
+            const g = res.parts.length === 1 ? { type: 'LineString', coordinates: res.parts[0].map(c => [c[1], c[0]]) }
+                : { type: 'MultiLineString', coordinates: res.parts.map(p => p.map(c => [c[1], c[0]])) };
+            geStart('line', g, `Thêm ${LOP[lop].ten.toLowerCase()} ${res.route}: ${res.fromTxt} → ${res.toTxt}`, g2 => addForm(lop, g2, res));
+            GE.lt = res;
         });
     };
 
@@ -377,10 +680,11 @@
             <button data-tab="tai" class="${tab === 'tai' ? 'on' : ''}">⬇ Tải dữ liệu</button></div>`;
         let body = '';
         if (tab === 'them') {
-            body = `<p class="bda-note">Chọn loại đối tượng, rồi bấm lên bản đồ để đặt điểm hoặc vẽ đường (bấm từng điểm dọc tuyến), xong bấm <b>✔ Xong</b> và điền thông tin.</p>
+            body = `<p class="bda-note">Chọn loại đối tượng, rồi bấm lên bản đồ để đặt điểm hoặc vẽ đường (bấm từng điểm dọc tuyến), xong bấm <b>✔ Xong</b> và điền thông tin. Đường QL/ĐT nên vẽ <b>theo lý trình</b> cho chính xác.</p>
             <div class="bda-sec">Phòng chống thiên tai</div>
             <div class="bda-grid"><button data-add="pctt_ngap">💧 Điểm ngập nước</button><button data-add="pctt_satlo">⛰️ Điểm sạt lở / nguy cơ khác</button></div>
             <div class="bda-sec">Đường</div>
+            <button class="bda-km-add" data-addkm="1">📏 Đoạn QL/ĐT theo lý trình <small>(chọn tuyến, nhập Từ Km → Đến Km – máy tự vẽ đúng tim tuyến)</small></button>
             <div class="bda-grid">${['do_thi', 'do_thi_doan', 'ql_doan', 'dt_doan', 'tuyen_moi', 'khac_duong'].map(k => `<button data-add="${k}">${esc(LOP[k].ten)}</button>`).join('')}</div>
             <div class="bda-sec">Công trình, điểm</div>
             <div class="bda-grid">${['cau', 'ham', 'ke_hao', 'bao_hieu', 'coc_km', 'khac_diem'].map(k => `<button data-add="${k}">${esc(LOP[k].ten)}</button>`).join('')}</div>`;
@@ -399,9 +703,10 @@
         modal('🛠 Quản trị bản đồ', tabs + body);
         const box = document.querySelector('#bda-modal .content');
         box.onclick = e => {
-            const t = e.target.closest('[data-tab],[data-add],[data-show],[data-restore]'); if (!t) return;
+            const t = e.target.closest('[data-tab],[data-add],[data-addkm],[data-show],[data-restore]'); if (!t) return;
             e.preventDefault();
-            if (t.dataset.tab) BDA.panel(t.dataset.tab);
+            if (t.dataset.addkm) BDA.addKm();
+            else if (t.dataset.tab) BDA.panel(t.dataset.tab);
             else if (t.dataset.add) BDA.add(t.dataset.add);
             else if (t.dataset.show) { closeModal(); KCHT.show(t.dataset.show); }
             else if (t.dataset.restore) BDA.restore(t.dataset.restore);
@@ -479,7 +784,22 @@
         .bda-editing { cursor: crosshair !important; }
         .bda-editing .leaflet-map-pane > .leaflet-pane:not(.leaflet-bdaEdit-pane) *,
         .bda-editing .leaflet-map-pane > .leaflet-pane:not(.leaflet-bdaEdit-pane) { pointer-events: none !important; }
-        .bda-editing .leaflet-bdaEdit-pane .leaflet-marker-icon { pointer-events: auto !important; cursor: move; }`;
+        .bda-editing .leaflet-bdaEdit-pane .leaflet-marker-icon { pointer-events: auto !important; cursor: move; }
+        .bda-bar button.km { background: #fff8e1; border-color: #f9a825; font-weight: bold; }
+        .bda-km-add { display: block; width: 100%; margin: 4px 0 8px; padding: 10px; border: 2px solid #f9a825; background: #fffde7; color: #5d4037;
+            border-radius: 6px; font-weight: bold; font-size: 13px; cursor: pointer; text-align: left; }
+        .bda-km-add small { font-weight: normal; color: #6d4c41; }
+        #lt-box { position: fixed; right: 12px; top: 70px; z-index: 2100; width: 300px; max-width: 92vw; background: #fff; border: 2px solid #f9a825;
+            border-radius: 8px; box-shadow: 0 3px 12px rgba(0,0,0,.35); padding: 10px; font: 13px sans-serif; }
+        #lt-box .lt-h { display: flex; justify-content: space-between; margin-bottom: 6px; } #lt-box .lt-h a { color: #c62828; text-decoration: none; font-weight: bold; }
+        #lt-box label { display: block; font-size: 12px; font-weight: bold; color: #444; margin: 5px 0; }
+        #lt-box input { display: block; width: 100%; box-sizing: border-box; margin-top: 2px; padding: 6px; border: 1px solid #bbb; border-radius: 4px; font: 14px sans-serif; }
+        #lt-box .lt-row { display: flex; gap: 6px; } #lt-box .lt-row label { flex: 1; }
+        #lt-box .lt-info, #lt-box .lt-tip { font-size: 11.5px; color: #555; } #lt-box .err { color: #c62828; }
+        #lt-box .lt-msg { font-size: 12px; margin: 6px 0; } #lt-box .lt-msg .warn { color: #e65100; margin-top: 3px; }
+        #lt-box .lt-f { display: flex; gap: 6px; } #lt-box .lt-f button { flex: 1; padding: 7px; border: 1px solid #888; background: #fff; border-radius: 4px; cursor: pointer; font-weight: bold; }
+        #lt-box .lt-f button.ok { background: #2e7d32; color: #fff; border-color: #2e7d32; } #lt-box .lt-f button:disabled { opacity: .45; cursor: default; }
+        .lt-lab span { position: absolute; transform: translate(-50%, -150%); white-space: nowrap; color: #fff; font: bold 12px sans-serif; padding: 2px 6px; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,.4); }`;
     document.head.appendChild(css);
 
     // ---------- Khởi động ----------
