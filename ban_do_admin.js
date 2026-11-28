@@ -8,6 +8,8 @@
 //   dọc tuyến, kể cả khi đã đóng bảng thông tin (áp dụng cho mọi người xem, không riêng quản trị viên).
 // (28/11/2026) Nhóm QL/ĐT: quản trị viên đưa tuyến bổ sung (ĐT.601, ĐT.602, tuyến tự vẽ…) vào nhóm
 //   "Đường tỉnh / Quốc lộ – đoạn theo danh mục": hiện chung khi bật lớp, có tên tuyến, có trong ô chọn đường.
+// (28/11/2026) Nối liền QL/ĐT: bật lớp Quốc lộ / Đường tỉnh thì vẽ thêm tim tuyến đầy đủ của ô chọn tuyến
+//   (DT.geojson) bên dưới: đoạn trong danh mục nét liền đậm như cũ, đoạn ngoài danh mục nét đứt nhạt.
 // - Đăng nhập tài khoản QUẢN TRỊ (admin) ở bảng "Sự cố hiện trường" sẽ thấy:
 //   + Trong bảng thông tin của mọi đối tượng (đường đô thị, đoạn QL/ĐT, cầu, hầm, kè, phao, cọc Km…):
 //     ✏️ Sửa thông tin · 📍 Sửa vị trí / vẽ lại · 🗑 Xóa · ↩ Về bản gốc · 🕘 Lịch sử
@@ -24,7 +26,8 @@
     const BAT_TAT = {
         VE_THEO_LY_TRINH: true,   // Vẽ tuyến theo lý trình (📏), chọn điểm 📍 trên bản đồ, đặt gốc Km0+000 (chỉ quản trị viên)
         GIU_TEN_TUYEN: true,      // Giữ tên đường hiện trên tuyến đang chọn khi đóng bảng thông tin (mọi người xem)
-        NHOM_QL_DT: true          // Tuyến bổ sung (VD ĐT.601, ĐT.602) được đưa vào nhóm hiện chung với lớp Đường tỉnh / Quốc lộ
+        NHOM_QL_DT: true,         // Tuyến bổ sung (VD ĐT.601, ĐT.602) được đưa vào nhóm hiện chung với lớp Đường tỉnh / Quốc lộ
+        NOI_LIEN_QL_DT: true      // Lớp Quốc lộ / Đường tỉnh hiện LIỀN MẠCH: lót tim tuyến đầy đủ (như ô chọn tuyến) dưới các đoạn danh mục
     };
     // ==================================================================================================
     const API = String(window.SUCO_API_URL || '').trim();
@@ -988,6 +991,42 @@
         const sel = document.getElementById('road-select');
         if (sel) sel.addEventListener('change', () => { if (!sel.value) set([]); });
         window.TEN_TUYEN = { set, render };
+    })();
+
+    // ---------- (28/11/2026) Lớp Quốc lộ / Đường tỉnh hiện liền mạch (mọi người xem) ----------
+    if (BAT_TAT.NOI_LIEN_QL_DT) (function () {
+        map.createPane('kchtNen'); map.getPane('kchtNen').style.zIndex = 405;
+        const nen = { ql: L.layerGroup(), dt: L.layerGroup() };
+        const MAU = { ql: '#e60000', dt: '#0050e6' };
+        const loai = n => {
+            n = String(n || '').trim();
+            if (/^Qu[ốo]c\s*l[ộo]\s*\.?\s*\d+[A-Z]?$/i.test(n) || /^QL\.?\s*\d+[A-Z]?$/i.test(n)) return 'ql';
+            if (/^[DĐ]T\.?\s*\d+[A-Z]?$/i.test(n)) return 'dt';
+            return null;              // bỏ các tên "Đoạn Km…", "… hiện trạng", "… cũ" (tuyến cũ, đoạn thay thế)
+        };
+        function build() {
+            dtLayer.eachLayer(l => {
+                const f = l.feature, k = f && f.properties && loai(f.properties.name);
+                if (!k || !f.geometry) return;
+                const name = f.properties.name;
+                const c = L.geoJSON(f, { pane: 'kchtNen', style: () => ({ color: MAU[k], weight: 4, opacity: 0.55, dashArray: '9 7' }) });
+                c.bindTooltip(name + ' – phần chưa có đoạn trong danh mục TTQLHT', { sticky: true });
+                // Bấm vào: hiện thông tin đoạn danh mục gần nhất (dùng đúng chức năng của đường QL/ĐT ở ô chọn tuyến)
+                c.on('click', e => { L.DomEvent.stopPropagation(e); l.fire('click', { latlng: e.latlng, originalEvent: e.originalEvent }, true); });
+                nen[k].addLayer(c);
+            });
+            const sync = () => ['ql', 'dt'].forEach(k => {
+                const g = KCHT.groups[k + '_doan'];
+                if (g && map.hasLayer(g)) { if (!map.hasLayer(nen[k])) map.addLayer(nen[k]); }
+                else if (map.hasLayer(nen[k])) map.removeLayer(nen[k]);
+            });
+            map.on('overlayadd overlayremove', () => setTimeout(sync, 0));
+            sync();
+        }
+        (function wait(n) {
+            if (window.KCHT && KCHT.ready && KCHT.groups && typeof dtLayer !== 'undefined' && dtLayer && dtLayer.getLayers().length) build();
+            else if (n < 240) setTimeout(() => wait(n + 1), 250);
+        })(0);
     })();
 
     // Nút "🛠 Quản trị bản đồ" chỉ hiện với quản trị viên
