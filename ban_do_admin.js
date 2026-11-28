@@ -6,6 +6,8 @@
 //   Bấm 📍 để lấy lý trình tại điểm chọn trên bản đồ; tích "Lấy điểm đầu làm gốc Km0+000" để đặt lại lý trình.
 // (28/11/2026) Tuyến đang chọn (ô "Chọn tên đường", "Chọn nhiều tuyến", link ?duong=) luôn hiện TÊN ĐƯỜNG
 //   dọc tuyến, kể cả khi đã đóng bảng thông tin (áp dụng cho mọi người xem, không riêng quản trị viên).
+// (28/11/2026) Nhóm QL/ĐT: quản trị viên đưa tuyến bổ sung (ĐT.601, ĐT.602, tuyến tự vẽ…) vào nhóm
+//   "Đường tỉnh / Quốc lộ – đoạn theo danh mục": hiện chung khi bật lớp, có tên tuyến, có trong ô chọn đường.
 // - Đăng nhập tài khoản QUẢN TRỊ (admin) ở bảng "Sự cố hiện trường" sẽ thấy:
 //   + Trong bảng thông tin của mọi đối tượng (đường đô thị, đoạn QL/ĐT, cầu, hầm, kè, phao, cọc Km…):
 //     ✏️ Sửa thông tin · 📍 Sửa vị trí / vẽ lại · 🗑 Xóa · ↩ Về bản gốc · 🕘 Lịch sử
@@ -21,7 +23,8 @@
     // ===== CÔNG TẮC TÍNH NĂNG (28/11/2026): đổi true -> false để TẮT, false -> true để BẬT lại =====
     const BAT_TAT = {
         VE_THEO_LY_TRINH: true,   // Vẽ tuyến theo lý trình (📏), chọn điểm 📍 trên bản đồ, đặt gốc Km0+000 (chỉ quản trị viên)
-        GIU_TEN_TUYEN: true       // Giữ tên đường hiện trên tuyến đang chọn khi đóng bảng thông tin (mọi người xem)
+        GIU_TEN_TUYEN: true,      // Giữ tên đường hiện trên tuyến đang chọn khi đóng bảng thông tin (mọi người xem)
+        NHOM_QL_DT: true          // Tuyến bổ sung (VD ĐT.601, ĐT.602) được đưa vào nhóm hiện chung với lớp Đường tỉnh / Quốc lộ
     };
     // ==================================================================================================
     const API = String(window.SUCO_API_URL || '').trim();
@@ -439,6 +442,7 @@
             if (!d.ok) { serverOk = false; return; }
             serverOk = true;
             d.items.forEach(row => { try { apply(row); } catch (e) { console.error('Không áp được chỉnh sửa', row.ma, e); } });
+            applyHienCung();
         } catch (e) { console.error('Không tải được chỉnh sửa bản đồ', e); }
     }
 
@@ -452,7 +456,7 @@
     }
     async function save(id, data) {
         const d = await post({ action: 'bando_save', ma: id, data: data });
-        apply(d.item);
+        apply(d.item); applyHienCung();
         return d.item;
     }
     function guard() {
@@ -464,7 +468,7 @@
     function dataOf(id) {
         const it = KCHT.ITEMS[id]; if (!it) return null;
         const p = it.f.properties, props = {};
-        ['st', 'hc', 'nhom', 'tuyen'].forEach(k => { if (p[k] !== undefined) props[k] = p[k]; });
+        ['st', 'hc', 'nhom', 'tuyen', 'hien_cung'].forEach(k => { if (p[k] !== undefined) props[k] = p[k]; });
         return { lop: p.lop, kieu: p._moi ? 'them' : 'sua', ten: p.ten, tt: clone(p.tt || []), props: props, hinh: clone(it.f.geometry) };
     }
     function newId(lop) {
@@ -481,6 +485,7 @@
             <button type="button" onclick="BDA.edit('${id}')">✏️ Sửa thông tin</button>
             <button type="button" onclick="BDA.geom('${id}')">📍 Sửa vị trí</button>
             <button type="button" class="red" onclick="BDA.del('${id}')">🗑 Xóa</button>
+            ${BAT_TAT.NHOM_QL_DT && KCHT.ITEMS[id] && HC_LOP.includes(KCHT.ITEMS[id].f.properties.lop) ? `<button type="button" class="nhom" onclick="BDA.nhom('${id}')">🔗 ${HC_TEN[KCHT.ITEMS[id].f.properties.hien_cung] ? 'Đang ở nhóm ' + HC_TEN[KCHT.ITEMS[id].f.properties.hien_cung] : 'Đưa vào nhóm QL/ĐT'}</button>` : ''}
             ${e && e.kieu === 'sua' && ORIG[id] ? `<button type="button" onclick="BDA.revert('${id}')">↩ Về bản gốc</button>` : ''}
             ${e ? `<button type="button" onclick="BDA.history('${id}')">🕘 Lịch sử</button>` : ''}
         </div>`;
@@ -649,6 +654,63 @@
         document.getElementById('bda-g-no').onclick = () => finish(false);
     }
 
+    // ---------- (28/11/2026) Nhóm QL/ĐT: tuyến bổ sung hiện chung với lớp Đường tỉnh / Quốc lộ ----------
+    const HC_LOP = ['tuyen_moi', 'khac_duong', 'do_thi_doan', 'do_thi'];
+    const HC_GROUP = { dt: 'dt_doan', ql: 'ql_doan' };
+    const HC_TEN = { dt: 'Đường tỉnh', ql: 'Quốc lộ' };
+    const HC_STYLE = { dt: { color: '#0050e6', weight: 5, opacity: 0.85 }, ql: { color: '#e60000', weight: 5, opacity: 0.85 } };
+    const OWN_GROUP = { khac_duong: 'khac', do_thi_doan: 'do_thi_doan' };
+    const hcLayers = new Map();          // layer -> { k, id, p }
+    function syncRoadOptions(want) {
+        const sel = document.getElementById('road-select'); if (!sel) return;
+        sel.querySelectorAll('option.hc-opt').forEach(o => o.remove());
+        const names = [...new Set([...want.values()].map(v => v.p.ten).filter(n => n && KCHT.roadIndex && KCHT.roadIndex[n]))];
+        const top = [...sel.children].filter(c => c.tagName === 'OPTION' && c.value);
+        const firstGroup = [...sel.children].find(c => c.tagName === 'OPTGROUP') || null;
+        names.forEach(n => {
+            if (top.some(o => o.value === n)) return;
+            const o = document.createElement('option'); o.value = n; o.textContent = n; o.className = 'hc-opt';
+            const key = v => String(v).replace(/^Đ/, 'D').replace(/^ĐT|^DT\.?/, 'DT.');
+            const after = top.find(x => key(x.value).localeCompare(key(n), 'vi', { numeric: true }) > 0);
+            sel.insertBefore(o, after || firstGroup);
+        });
+    }
+    function applyHienCung() {
+        if (!BAT_TAT.NHOM_QL_DT || !window.KCHT || !KCHT.groups) return;
+        const want = new Map();
+        Object.entries(KCHT.ITEMS).forEach(([id, it]) => {
+            const p = it.f.properties, k = p.hien_cung;
+            if (HC_GROUP[k] && HC_LOP.includes(p.lop) && it.layer && it.layer.setStyle) want.set(it.layer, { k, id, p });
+        });
+        hcLayers.forEach((v, layer) => {
+            const w = want.get(layer);
+            if (w && w.k === v.k) return;
+            const g = KCHT.groups[HC_GROUP[v.k]]; if (g && g.hasLayer(layer)) g.removeLayer(layer);
+            if (!w) {
+                delete layer._multiStyle;
+                const og = KCHT.groups[OWN_GROUP[v.p.lop]]; if (og && !og.hasLayer(layer) && KCHT.ITEMS[v.id] && KCHT.ITEMS[v.id].layer === layer) og.addLayer(layer);
+                try { layer.setStyle(KCHT.lineStyle(v.p)); } catch (e) { }
+            }
+            hcLayers.delete(layer);
+        });
+        want.forEach((v, layer) => {
+            const g = KCHT.groups[HC_GROUP[v.k]]; if (!g) return;
+            const og = KCHT.groups[OWN_GROUP[v.p.lop]]; if (og && og.hasLayer(layer)) og.removeLayer(layer);
+            if (!g.hasLayer(layer)) g.addLayer(layer);
+            layer._multiStyle = HC_STYLE[v.k]; layer.setStyle(HC_STYLE[v.k]);
+            hcLayers.set(layer, v);
+        });
+        syncRoadOptions(want);
+        map.fire('moveend');            // cập nhật nhãn tên tuyến
+    }
+    // Tuyến vừa bỏ chọn (ô "Chọn tên đường") mà lớp nhóm đang bật thì hiện lại
+    map.on('layerremove', e => {
+        const v = hcLayers.get(e.layer); if (!v) return;
+        const g = KCHT.groups[HC_GROUP[v.k]];
+        setTimeout(() => { if (g && map.hasLayer(g) && g.hasLayer(e.layer) && !map.hasLayer(e.layer)) { map.addLayer(e.layer); e.layer.setStyle(HC_STYLE[v.k]); } }, 0);
+    });
+    map.on('overlayadd', () => setTimeout(applyHienCung, 0));
+
     // ---------- Thao tác ----------
     const BDA = window.BDA = {};
     BDA.edit = function (id) {
@@ -714,6 +776,35 @@
         } catch (e) { msg('Lỗi: ' + e.message, 'err'); }
     };
 
+    // (28/11/2026) Đưa tuyến vào / bỏ khỏi nhóm Đường tỉnh, Quốc lộ
+    BDA.setNhom = async function (id, k) {
+        if (!guard()) return;
+        const d = dataOf(id); if (!d) return;
+        d.props = d.props || {}; d.props.hien_cung = HC_GROUP[k] ? k : '';
+        try {
+            await save(id, d);
+            const g = KCHT.groups[HC_GROUP[k]];
+            if (g && !map.hasLayer(g)) map.addLayer(g);
+            toast(HC_GROUP[k] ? `Đã đưa "${d.ten}" vào nhóm ${HC_TEN[k]}` : `Đã bỏ "${d.ten}" khỏi nhóm QL/ĐT`);
+            return true;
+        } catch (e) { toast('CHƯA LƯU: ' + e.message, 'err'); return false; }
+    };
+    BDA.nhom = function (id) {
+        if (!guard()) return;
+        const it = KCHT.ITEMS[id]; if (!it) return;
+        const p = it.f.properties, cur = p.hien_cung || '';
+        map.closePopup();
+        modal('🔗 Hiện chung với nhóm QL/ĐT', `<p class="bda-note"><b>${esc(p.ten)}</b> – ${esc((LOP[p.lop] || {}).ten || p.lop)}</p>
+            <label class="bda-f"><span>Hiện chung với lớp</span><select id="bda-nhom">
+              <option value="">Không – chỉ hiện khi chọn tuyến</option>
+              <option value="dt"${cur === 'dt' ? ' selected' : ''}>Đường tỉnh – đoạn theo danh mục (màu xanh)</option>
+              <option value="ql"${cur === 'ql' ? ' selected' : ''}>Quốc lộ – đoạn theo danh mục (màu đỏ)</option></select></label>
+            <p class="bda-note">Khi bật lớp đã chọn trong "Chọn loại bản đồ", tuyến này hiện chung, cùng màu và có nhãn tên; tên tuyến cũng có trong nhóm Quốc lộ, đường tỉnh của ô "Chọn tên đường".</p>`,
+            `<button class="sc-btn" id="bda-cancel">Hủy</button><button class="sc-btn blue" id="bda-ok">💾 Lưu</button>`);
+        document.getElementById('bda-cancel').onclick = closeModal;
+        document.getElementById('bda-ok').onclick = async () => { const ok = await BDA.setNhom(id, document.getElementById('bda-nhom').value); if (ok) closeModal(); };
+    };
+
     // Thêm đối tượng mới
     BDA.add = function (lop) {
         if (!guard()) return;
@@ -760,6 +851,7 @@
             <button data-tab="them" class="${tab === 'them' ? 'on' : ''}">＋ Thêm đối tượng</button>
             <button data-tab="sua" class="${tab === 'sua' ? 'on' : ''}">📝 Đã chỉnh sửa (${act.length})</button>
             <button data-tab="xoa" class="${tab === 'xoa' ? 'on' : ''}">🗑 Đã xóa (${del.length})</button>
+            ${BAT_TAT.NHOM_QL_DT ? `<button data-tab="nhom" class="${tab === 'nhom' ? 'on' : ''}">🔗 Nhóm QL/ĐT</button>` : ''}
             <button data-tab="tai" class="${tab === 'tai' ? 'on' : ''}">⬇ Tải dữ liệu</button></div>`;
         let body = '';
         if (tab === 'them') {
@@ -771,6 +863,15 @@
             <div class="bda-grid">${['do_thi', 'do_thi_doan', 'ql_doan', 'dt_doan', 'tuyen_moi', 'khac_duong'].map(k => `<button data-add="${k}">${esc(LOP[k].ten)}</button>`).join('')}</div>
             <div class="bda-sec">Công trình, điểm</div>
             <div class="bda-grid">${['cau', 'ham', 'ke_hao', 'bao_hieu', 'coc_km', 'khac_diem'].map(k => `<button data-add="${k}">${esc(LOP[k].ten)}</button>`).join('')}</div>`;
+        } else if (tab === 'nhom') {
+            const all = Object.entries(KCHT.ITEMS).filter(([, it]) => HC_LOP.includes(it.f.properties.lop))
+                .map(([id, it]) => ({ id, p: it.f.properties }))
+                .sort((a, b) => (!!b.p.hien_cung - !!a.p.hien_cung) || (a.p.lop === 'tuyen_moi' ? -1 : 0) - (b.p.lop === 'tuyen_moi' ? -1 : 0) || String(a.p.ten).localeCompare(String(b.p.ten), 'vi', { numeric: true }));
+            body = `<p class="bda-note">Chọn tuyến cần <b>hiện chung</b> khi bật lớp "Đường tỉnh / Quốc lộ – đoạn theo danh mục" (VD ĐT.601, ĐT.602, tuyến tự vẽ). Đổi ô "Nhóm" là lưu ngay.</p>
+                <input id="bda-nq" placeholder="Gõ để lọc tên tuyến…" style="width:100%;box-sizing:border-box;padding:6px;border:1px solid #bbb;border-radius:4px;margin-bottom:6px">
+                <table class="bda-tbl" id="bda-ntbl"><tr><th>Tuyến</th><th>Loại</th><th>Nhóm</th></tr>${all.map(x => `<tr data-n="${esc(String(x.p.ten).toLowerCase())}">
+                <td><a href="#" data-show="${esc(x.id)}">${esc(x.p.ten)}</a></td><td>${esc((LOP[x.p.lop] || {}).ten || x.p.lop)}</td>
+                <td><select data-nhom="${esc(x.id)}"><option value="">—</option><option value="dt"${x.p.hien_cung === 'dt' ? ' selected' : ''}>Đường tỉnh</option><option value="ql"${x.p.hien_cung === 'ql' ? ' selected' : ''}>Quốc lộ</option></select></td></tr>`).join('')}</table>`;
         } else if (tab === 'sua' || tab === 'xoa') {
             const list = tab === 'sua' ? act : del;
             body = list.length ? `<table class="bda-tbl"><tr><th>Đối tượng</th><th>Loại</th><th>Thao tác</th><th>Cập nhật</th><th></th></tr>${list.map(e => `<tr>
@@ -794,6 +895,12 @@
             else if (t.dataset.show) { closeModal(); KCHT.show(t.dataset.show); }
             else if (t.dataset.restore) BDA.restore(t.dataset.restore);
         };
+        box.onchange = async e => {
+            const sl = e.target.closest('select[data-nhom]'); if (!sl) return;
+            sl.disabled = true; await BDA.setNhom(sl.dataset.nhom, sl.value); sl.disabled = false;
+        };
+        const nq = document.getElementById('bda-nq');
+        if (nq) nq.oninput = () => { const q = nq.value.trim().toLowerCase(); document.querySelectorAll('#bda-ntbl tr[data-n]').forEach(tr => { tr.style.display = !q || tr.dataset.n.includes(q) ? '' : 'none'; }); };
         const dl = document.getElementById('bda-dl');
         if (dl) dl.onclick = () => {
             const feats = Object.entries(KCHT.ITEMS).map(([id, it]) => {
@@ -954,6 +1061,8 @@
         #lt-box .lt-chk { font-weight: normal; display: flex; gap: 6px; align-items: flex-start; } #lt-box .lt-chk input { width: auto; margin-top: 2px; }
         #lt-box .lt-goc { font-size: 12px; background: #f1f8e9; border-radius: 4px; padding: 5px; margin: 4px 0; }
         #lt-box .lt-goc select { width: 100%; margin-top: 3px; padding: 4px; }
+        .bda-btns button.nhom { background: #0050e6; flex-basis: 100%; }
+        #bda-ntbl select { padding: 3px; }
         .ten-tuyen span { position: absolute; transform: translate(-50%, -50%); white-space: nowrap; font: bold 13px/1.25 Arial, sans-serif; color: #212121;
             background: #fff; border: 2px solid #FFD800; border-radius: 12px; padding: 1px 9px; box-shadow: 0 1px 4px rgba(0,0,0,.45); }
         .lt-picking, .lt-picking * { cursor: crosshair !important; }
