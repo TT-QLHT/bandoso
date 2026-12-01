@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quy tắc phường Hòa Khánh</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="quy_tac/qt.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body>
+<header class="top">
+<div class="topin">
+<div class="ttl"><h1>Quy tắc phường Hòa Khánh</h1>
+<nav class="nav" aria-label="Các mục"><a href="#ban-do">Bản đồ</a><a href="#vu-viec">Vụ việc</a><a href="#nhiem-vu">Nhiệm vụ</a><a href="#tinh-phat">Tính phạt</a><a href="#noi-dung">Nội dung hành vi</a><a href="#nguyen-van">Nguyên văn nghị định</a><a href="index.html">← Bản đồ số</a></nav></div>
+<div class="who" id="who"></div>
+</div>
+</header>
+
+<section class="mapband" id="ban-do" aria-label="Bản đồ địa bàn">
+<div class="mgrid">
+<div class="mapwrap">
+<div id="qtMap" role="application" aria-label="Bản đồ phường Hòa Khánh"></div>
+<div class="mpick" id="mPick" hidden>Chạm lên bản đồ tại vị trí cần ghi · <button type="button" id="mPickGps">Dùng vị trí của tôi</button> · <button type="button" id="mPickX">Hủy</button></div>
+</div>
+<aside class="side" id="side" aria-live="polite"><p class="hint">Đang tải bản đồ…</p></aside>
+</div>
+</section>
+
+<section class="band" id="vu-viec" aria-label="Vụ việc trên địa bàn"><div class="wrap">
+<div class="kpi" id="kpi"></div>
+<h3>Vụ việc trên địa bàn</h3>
+<p class="hint" id="dbNote"></p>
+<div id="needLogin" class="needlogin" hidden><p>Vụ việc, nhiệm vụ và ảnh hiện trường chỉ hiện với cán bộ đã đăng nhập.</p><button class="btn" type="button" data-login>Đăng nhập</button></div>
+<div id="caseArea">
+<div class="tools">
+<input id="cQ" type="search" placeholder="Tìm theo địa chỉ, hành vi, đối tượng, ghi chú…" aria-label="Tìm vụ việc">
+<select id="cSt" aria-label="Lọc tình trạng"><option value="">Mọi tình trạng</option><option value="0">Đã lập biên bản</option><option value="1">Đang xử lý</option><option value="2">Đã xong</option></select>
+<button class="btn" type="button" id="cAdd">＋ Ghi vụ việc mới</button>
+</div>
+<div class="scroll"><table class="stack"><thead><tr><th>Ngày</th><th>Vị trí</th><th>Hành vi</th><th>Khung phạt</th><th>Tình trạng</th></tr></thead><tbody id="cTb"></tbody></table></div>
+<button class="btn ghost" type="button" id="cCopy" style="margin-top:12px">Sao chép danh sách (dán Excel)</button>
+<p class="hint" id="cMsg" role="status"></p>
+
+<div class="tgrid" id="nhiem-vu">
+<div>
+<h3>Nhiệm vụ</h3>
+<div class="tools">
+<input id="kQ" type="search" placeholder="Tìm nhiệm vụ, người phụ trách…" aria-label="Tìm nhiệm vụ">
+<select id="kSt" aria-label="Lọc tình trạng nhiệm vụ"><option value="">Chưa xong</option><option value="0">Chưa làm</option><option value="1">Đang làm</option><option value="2">Đã xong</option></select>
+<button class="btn" type="button" id="kAdd">＋ Nhiệm vụ mới</button>
+</div>
+<div class="scroll"><table class="stack"><thead><tr><th>Hạn</th><th>Nhiệm vụ</th><th>Phụ trách</th><th>Vụ việc</th><th>Tình trạng</th></tr></thead><tbody id="kTb"></tbody></table></div>
+<button class="btn ghost" type="button" id="kCopy" style="margin-top:12px">Sao chép danh sách nhiệm vụ</button>
+<p class="hint" id="kMsg" role="status"></p>
+</div>
+<aside class="panel due" aria-label="Việc đến hạn"><h4>Đến hạn trong 14 ngày <span id="dueN"></span></h4><p class="hint" style="margin:0 0 6px">Gồm các bước xử lý vụ việc có hạn và nhiệm vụ chưa xong.</p><ul id="dueList"></ul></aside>
+</div>
+</div>
+</div></section>
+
+<div id="tpSlot"></div>
+<div id="ndSlot"></div>
+<div id="vbSlot"></div>
+
+<footer class="band foot"><div class="wrap">
+Nền bản đồ: Google (Vệ tinh, Giao thông, Địa hình). Ranh giới phường theo bando.danang.gov.vn (hiệu lực 01/7/2025); đường, cầu, cọc Km theo danh mục KCHT TTQLHT; kiệt, hẻm: © OpenStreetMap contributors. Vụ việc, nhiệm vụ lưu trong Google Sheet của Trung tâm, ảnh lưu trên Google Drive; chỉ cán bộ đăng nhập xem được. Kết quả tính phạt để tham khảo – đối chiếu văn bản gốc trước khi ký.
+</div></footer>
+
+<div class="modal" id="loginBox" hidden><form class="mcard" id="loginForm" role="dialog" aria-modal="true" aria-labelledby="lgT">
+<h4 id="lgT">Đăng nhập</h4><p class="hint" style="margin:0 0 6px">Dùng tài khoản của bản đồ số (tuần tra, quản lý, quản trị).</p>
+<label for="lgU">Tên đăng nhập</label><input id="lgU" autocomplete="username" required>
+<label for="lgP">Mật khẩu</label><input id="lgP" type="password" autocomplete="current-password" required>
+<div class="actions"><button class="btn" type="submit">Đăng nhập</button><button class="btn ghost" type="button" id="lgX">Hủy</button></div>
+<p class="hint" id="lgMsg" role="status"></p></form></div>
+<div class="modal lb" id="lb" hidden></div>
+
+<script src="su_co_config.js"></script>
+<script src="quy_tac/qt_tinh_phat.js"></script>
+<script src="quy_tac/noi_dung_hv.js"></script>
+<script src="quy_tac/van_ban.js"></script>
+<script src="quy_tac/qt_app.js"></script>
+</body>
+</html>
